@@ -1,0 +1,25 @@
+{
+  "name": "csen503-realtime-chat",
+  "version": "1.0.0",
+  "description": "Real-time client-server messaging system over a local Wi-Fi network (CSEN 503)",
+  "main": "server/index.js",
+  "directories": {
+    "doc": "docs",
+    "test": "test"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/*.test.js",
+    "bench": "node --disable-warning=ExperimentalWarning bench/loadtest.js",
+    "discover": "node bench/discover.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.23.1"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  }
+}
