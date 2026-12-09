@@ -258,3 +258,36 @@ test('metrics endpoint reports connections, rates and per-protocol stats', async
   assert.ok('rates' in m && 'processingMs' in m);
   await a.close();
 });
+
+test('silent/vanished clients are dropped quickly and the connection count goes down (rubric: ~10 s)', async () => {
+  // Private server with a short heartbeat so the test runs fast (default is 4 s -> 4-10 s detection).
+  const s = await startServer({ port: 0, dbPath: ':memory:', quiet: true, discoveryPort: 0, heartbeatMs: 300 });
+  const u = await registerOrLogin(s.url, 'zoe', 'pw1234');
+  const http = await import('node:http');
+
+  // 1. Healthy WebSocket client (answers pings automatically) must stay connected.
+  const healthy = new NodeChatClient({ baseUrl: s.url, proto: 'ws-json', token: u.token, username: 'zoe' });
+  await healthy.connect();
+
+  // 2. "Phone in airplane mode": a WebSocket that never answers pings.
+  const dead = new WebSocket(s.url.replace('http', 'ws') + '/ws', 'chat.json.v1', { autoPong: false });
+  await new Promise((r) => dead.on('open', r));
+  dead.send(JSON.stringify({ t: 'hello', token: u.token, since: 0 }));
+
+  // 3. SSE client that opens the stream and then goes silent (no pings / POSTs).
+  const sseReq = http.get(`${s.url}/sse?token=${encodeURIComponent(u.token)}&since=0`, (res) => res.resume());
+
+  await waitFor(() => s.chat.registry.all().length === 3, 2000, 'three sessions');
+  const t0 = Date.now();
+  await waitFor(() => s.chat.registry.all().length === 1, 3000, 'dead sessions removed');
+  assert.ok(Date.now() - t0 < 3000);
+  assert.equal(s.chat.registry.all()[0].user, 'zoe');
+  assert.equal(healthy.online, true, 'healthy client untouched');
+  const m = await apiCall(s.url, 'GET', '/api/metrics');
+  assert.equal(m.activeConnections, 1, 'metrics count went down');
+
+  sseReq.destroy();
+  dead.terminate();
+  await healthy.close();
+  await s.stop();
+});
