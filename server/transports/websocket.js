@@ -14,8 +14,9 @@
  *   3. ChatService.openSession(): welcome, offline backlog, synced, live pushes
  *   4. every frame is decoded + validated; bad frames get an `error` reply and
  *      after 5 bad frames the connection is closed (protects the server)
- *   5. heartbeat: a WS ping every 15 s; a peer that did not answer the previous
- *      ping is terminated (detects phones that vanished without a FIN)
+ *   5. heartbeat: a WS ping every 4 s; a peer that did not answer the previous
+ *      ping is terminated, so a phone that vanished without a FIN (airplane
+ *      mode, out of range) is removed within 4-8 s
  *   6. 'close'/'error' -> ChatService.closeSession(); nothing else is affected
  */
 import { WebSocketServer, WebSocket } from 'ws';

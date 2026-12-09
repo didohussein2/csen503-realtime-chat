@@ -5,8 +5,11 @@
  *   GET /sse?token=...&since=...      Content-Type: text/event-stream
  *   One long-lived HTTP response; each envelope is written as
  *       data: {"t":"msg",...}\n\n
- *   A comment line ": hb" every 15 s keeps proxies/NATs from closing it and
- *   lets the server notice a dead client (the write fails).
+ *   A comment line ": hb" every 4 s keeps the stream alive. Writing into a dead
+ *   TCP connection does not fail immediately, so the server also drops a
+ *   stream whose client has sent no request (ping/ack/send) for 10 s; the
+ *   browser client pings every 5 s. This removes a phone that went into
+ *   airplane mode within ~10 s.
  *
  * Uplink (client -> server): ordinary HTTP requests.
  *   POST /sse/cmd   Authorization: Bearer <token>   X-Session-Id: <sid>
@@ -62,8 +65,15 @@ export function createSseTransport({ chat, auth, metrics, config }) {
       close: () => res.end(),
     });
     streams.add(res);
+    session.lastSeen = Date.now(); // updated by every POST /sse/cmd from this client
+    const idleLimitMs = config.heartbeatMs * 2.5;
 
     const hb = setInterval(() => {
+      if (Date.now() - session.lastSeen > idleLimitMs) {
+        done('idle timeout (client silent)');
+        res.destroy();
+        return;
+      }
       if (!res.writableEnded) res.write(': hb\n\n');
     }, config.heartbeatMs);
 
@@ -91,6 +101,7 @@ export function createSseTransport({ chat, auth, metrics, config }) {
       return sendJson(res, 409, { error: { code: 'NO_STREAM', message: 'Open the event stream first' } });
     }
 
+    session.lastSeen = Date.now();
     const raw = await readBody(req, 64 * 1024);
     metrics.frameIn(PROTO, Buffer.byteLength(raw));
     let env;

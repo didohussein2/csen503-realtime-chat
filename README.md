@@ -56,7 +56,7 @@ Options: `npm start -- --port 8080 --db data/other.db` (or env vars `PORT`, `DB_
 ## Tests & benchmarks
 
 ```bash
-npm test                         # 30 automated tests: codecs, all protocols, offline sync, no loss/dup under churn, groups, auth, persistence
+npm test                         # 31 automated tests: codecs, all protocols, offline sync, no loss/dup under churn, groups, auth, persistence
 npm run bench                    # performance suite (≈3 min) → results/bench-<date>.md
 npm run bench -- --quick         # ≈1 min
 npm run bench -- --url http://192.168.1.23:3000   # from a 2nd laptop, over the real Wi-Fi
