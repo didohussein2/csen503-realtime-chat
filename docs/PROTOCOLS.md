@@ -95,7 +95,7 @@ data: {"t":"welcome","sid":"0tPYn42M",...}
 
 data: {"t":"synced","upTo":41,"count":0}
 
-: hb                                          ← heartbeat comment every 15 s
+: hb                                          ← heartbeat comment every 4 s
 
 POST /sse/cmd HTTP/1.1                        ← uplink, one request per envelope
 Authorization: Bearer Qx…
@@ -109,7 +109,9 @@ HTTP/1.1 200 OK
 ```
 
 A POST whose `X-Session-Id` has no live stream gets `409 NO_STREAM`; the client keeps the message in
-its outbox and retries after reconnecting.
+its outbox and retries after reconnecting. The client sends a `ping` POST every 5 s; a stream whose client
+has sent nothing for 10 s is closed by the server (that is how a phone in airplane mode is detected,
+because writing into a dead TCP connection does not fail immediately).
 
 ## Reliability rules (identical for all protocols)
 

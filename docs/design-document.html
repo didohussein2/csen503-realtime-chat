@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Design Document – Real-Time Client-Server Messaging System</title>
+<!--
+  Print-ready source of docs/design-document.pdf.
+  Edit the text (team names, your measured numbers), open in Chrome/Edge → Print → Save as PDF
+  (A4, margins: default, "Background graphics" on). Must stay ≤ 3 pages, font 11-12 pt, single-spaced.
+-->
+<style>
+  @page { size: A4; margin: 13mm 14mm 13mm 14mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif; font-size: 11pt; line-height: 1.22; color: #111; margin: 0; }
+  h1 { font-size: 15pt; margin: 0 0 1px; }
+  .meta > div { white-space: nowrap; }
+  .meta { display: flex; justify-content: space-between; gap: 12px; font-size: 11pt; color: #333; margin-bottom: 5px; border-bottom: 1.5px solid #0f766e; padding-bottom: 4px; }
+  h2 { font-size: 12pt; color: #0f766e; margin: 7px 0 2px; }
+  ul { margin: 0 0 2px; padding-left: 15px; }
+  li { margin: 0 0 1px; }
+  ul ul { margin-top: 1px; }
+  code { font-family: "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 11pt; letter-spacing: -0.3px; overflow-wrap: anywhere; }
+  td { overflow-wrap: anywhere; }
+  table { border-collapse: collapse; width: 100%; margin: 3px 0 4px; font-size: 11pt; }
+  th, td { border: 1px solid #bbb; padding: 1px 4px; text-align: left; vertical-align: top; }
+  th { background: #e6f4f1; }
+  td.n, th.n { text-align: right; white-space: nowrap; }
+  .todo { background: #fff3b0; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .page-break { break-before: page; }
+  svg text { font-family: inherit; }
+  .small-note { color: #444; }
+</style>
+</head>
+<body>
+
+<h1>Real-Time Client-Server Messaging System — Design Document</h1>
+<div class="meta"><div>CSEN 503 · Winter 2026<br>TA: Hana Medhat Sharabash<br>Repo: github.com/didohussein2/csen503-realtime-chat</div><div>Abdelrahman Ahmed (64-22666)<br>Amina Khaled (64-12663)<br>Laila Mohamed (64-19570)<br>Seif Yasser (64-10152)</div></div>
+
+<h2>1. Overview &amp; architecture</h2>
+<svg viewBox="0 0 688 100" width="100%" xmlns="http://www.w3.org/2000/svg" font-size="14.7">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#0f766e"/></marker></defs>
+  <rect x="1" y="2" width="206" height="96" rx="6" fill="#f1f8f7" stroke="#0f766e"/>
+  <text x="10" y="21" font-weight="bold">Phones (web client)</text>
+  <text x="10" y="42">UI · Store (cache, dedup)</text>
+  <text x="10" y="63">ChatConnection</text>
+  <text x="10" y="84">WS / SSE transports</text>
+  <text x="214" y="30">TCP, Wi-Fi</text>
+  <line x1="209" y1="42" x2="298" y2="42" stroke="#0f766e" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="298" y1="56" x2="209" y2="56" stroke="#0f766e" stroke-width="2" marker-end="url(#a)"/>
+  <text x="214" y="80">3 protocols</text>
+  <rect x="300" y="2" width="387" height="96" rx="6" fill="#fafafa" stroke="#555"/>
+  <text x="310" y="21" font-weight="bold">Laptop server (Node.js, port 3000)</text>
+  <text x="310" y="42">WebSocket + SSE transports · REST API</text>
+  <text x="310" y="63">ChatService · Sessions · Metrics · Auth</text>
+  <text x="310" y="84">SQLite: users, groups, messages (seq)</text>
+</svg>
+<ul>
+  <li>Node.js server on the laptop; clients are a <b>mobile-friendly web app</b> served by the same server (no install). Shared code in <code>shared/protocol/</code> runs on both sides, so both ends validate frames identically.</li>
+  <li>Transports wrap every connection in a <code>Session</code> with a single <code>send(envelope)</code> method → chat logic never depends on the protocol; protocols can be switched at runtime on each phone.</li>
+</ul>
+
+<h2>2. Network &amp; link layer</h2>
+<ul>
+  <li>Laptop and phones join <b>one Wi-Fi network (same IPv4 subnet)</b>, so the access point delivers frames directly at layer 2 (no routing/NAT). We use our own hotspot: campus Wi-Fi often enables <i>client isolation</i>.</li>
+  <li>Server binds <code>0.0.0.0:3000</code>, lists the laptop's LAN IPv4 addresses and prints the URL + a <b>QR code</b> for the phones. <b>UDP broadcast discovery</b> (port 41234, <code>bench/discover.js</code>): a client broadcasts <code>CHAT_DISCOVER</code>, the server answers with its URLs.</li>
+</ul>
+
+<h2>3. Transport layer</h2>
+<ul>
+  <li><b>TCP for all traffic</b> (WebSocket and HTTP): reliable, ordered byte stream; browsers have no raw UDP. <code>setNoDelay(true)</code> disables Nagle so small frames leave at once.</li>
+  <li><b>Many simultaneous clients</b>: Node event loop + non-blocking sockets (no thread per client); <code>SessionRegistry</code> maps each user to all live sessions (several devices per user). Tested with 200 clients.</li>
+  <li><b>Dead peers / closed sockets</b>: WS ping every 4 s, a peer that misses one is terminated; an SSE client silent for 10 s is dropped; so a phone in airplane mode leaves the connection count within ~10 s. <code>close</code>/<code>error</code> → <code>closeSession()</code> removes only that session; every write goes through <code>Session.send()</code>, which catches failures, so one broken socket never affects others.</li>
+  <li><b>Reliability on top of TCP</b> (TCP loses in-flight data when Wi-Fi drops): every stored message gets a global, increasing <code>seq</code>. <i>Uplink</i>: the phone keeps each message in a persistent outbox until its <code>sent</code> ACK and resends after reconnect; <code>UNIQUE(sender, cid)</code> makes resends harmless (<b>no duplication</b>). <i>Downlink</i>: on every reconnect the phone sends <code>hello{since: lastSeq}</code> and the server replays all newer messages in order (<b>no loss, no manual refresh</b>); receivers drop any <code>seq</code> they already have. The phone reconnects at once when the network returns (browser <code>online</code> event), otherwise with backoff ≤ 4 s.</li>
+</ul>
+
+<h2>4. Application-layer protocols</h2>
+<ul>
+  <li>All protocols carry the same 14 message types (one schema, <code>shared/protocol/schema.js</code>, used by server and phones; every frame is validated on send and receive).</li>
+</ul>
+<table>
+  <tr><th>Type (direction)</th><th>Fields → meaning</th></tr>
+  <tr><td><code>hello</code> (C→S)</td><td><code>token</code> login token · <code>since</code> highest seq the phone already has</td></tr>
+  <tr><td><code>send</code> (C→S)</td><td><code>cid</code> random id chosen by sender (dedup key) · <code>conv</code> chat id (<code>g:…</code> group, <code>dm:a|b</code> 1-to-1) · <code>cts</code> phone time · <code>text</code> body (≤ 4000 chars)</td></tr>
+  <tr><td><code>ack</code> (C→S)</td><td><code>upTo</code> "I have every message up to this seq" (cumulative)</td></tr>
+  <tr><td><code>ping</code> / <code>pong</code></td><td><code>n</code> ping number · <code>t0</code> phone time · <code>t1</code> server time (pong) — heartbeat and RTT</td></tr>
+  <tr><td><code>welcome</code> (S→C)</td><td><code>sid</code> session id · <code>user</code> · <code>proto</code> · <code>serverTime</code></td></tr>
+  <tr><td><code>msg</code> (S→C)</td><td>stored message: <code>seq</code> global order · <code>cid</code> · <code>conv</code> · <code>from</code> sender · <code>ts</code> server time · <code>cts</code> · <code>text</code></td></tr>
+  <tr><td><code>sent</code> (S→C)</td><td>ACK of a send: <code>cid</code> · <code>seq</code> given to it · <code>ts</code> · <code>dup</code> true if it was a resend</td></tr>
+  <tr><td><code>synced</code> (S→C)</td><td>end of offline replay: <code>upTo</code> last seq sent · <code>count</code> messages replayed</td></tr>
+  <tr><td><code>receipt</code>, <code>presence</code>, <code>conv</code>, <code>error</code></td><td>delivered cursor of <code>user</code> in <code>conv</code> (✓✓) · <code>user</code> came <code>online</code>/offline · group created/changed (<code>id, kind, name, members</code>) · <code>code</code> + <code>message</code>, <code>ref</code> = cid of a rejected send</td></tr>
+</table>
+<ul>
+  <li><b>Rules (all protocols)</b>: first frame must be <code>hello</code> within 10 s, else closed · a <code>send</code> is answered by exactly one <code>sent</code> or <code>error</code> · messages are pushed in <code>seq</code> order · unknown type/field, wrong type or wrong direction → <code>error BAD_FRAME</code>; 5 bad frames → connection closed · max frame 64 KB.</li>
+</ul>
+<ul>
+  <li><b>Protocol A – WS-JSON</b> (<code>Sec-WebSocket-Protocol: chat.json.v1</code>): one JSON object per WebSocket text frame; the type is in field <code>t</code>, the other fields as in the table.</li>
+  <li><b>Protocol B – LCP/1, our own text protocol</b> (<code>chat.lcp.v1</code>): start line <code>LCP/1 TYPE</code>, one <code>name: value</code> header per field, an empty line, then the <code>text</code> raw (never escaped). Header values escape only <code>%</code>, CR, LF as <code>%25 %0D %0A</code>; lists are comma-separated; integers are digits, booleans <code>1</code>/<code>0</code>; unknown, duplicate or missing headers are rejected.</li>
+</ul>
+<div class="two">
+<div><b>A</b> (JSON, 1 frame):<br><code>{"t":"send","cid":"9f2c41d0a7e3",<br>&nbsp;"conv":"dm:alice|bob",<br>&nbsp;"cts":1764450001000,<br>&nbsp;"text":"At 5?\n\"Lab B\""}</code></div>
+<div><b>B</b> (LCP, same message):<br><code>LCP/1 SEND<br>cid: 9f2c41d0a7e3<br>conv: dm:alice|bob<br>cts: 1764450001000<br><br>At 5?<br>"Lab B"</code></div>
+</div>
+<ul>
+  <li><b>Difference A vs B</b>: same transport and message types, different syntax. JSON must quote every key and escape quotes, <code>\</code> and newlines in the text; LCP sends the text raw and has no braces/quotes → ~11 % fewer bytes, readable in Wireshark, type known from line 1; but we had to write and test our own parser.</li>
+  <li><b>Protocol C – HTTP + Server-Sent Events</b> (third, optional): downlink is one never-ending HTTP response (<code>data: {json}</code> events), uplink is one <code>POST /sse/cmd</code> per message whose response carries the reply. Works over plain HTTP, but each sent message costs ~250 B of HTTP headers and its own request/response round trip.</li>
+</ul>
+
+<h2>5. Additional functionality</h2>
+<ul>
+  <li><b>(1) Registration + persistent storage</b>
+    <ul>
+      <li><i>What</i>: accounts (username + password); users, groups and all messages stored on the laptop in SQLite; any new device that logs in gets the full history; nothing is lost when the server restarts.</li>
+      <li><i>How (main decision)</i>: one global <code>seq</code> per stored message, so a new device simply syncs with <code>since = 0</code>. The server sends the <code>sent</code> ACK only after the DB insert, so an acknowledged message survives a restart. Passwords are stored as <b>scrypt</b>(password, random salt), never in plain text; login gives each device a random 32-byte token (<code>server/auth.js</code>, <code>server/db.js</code>).</li>
+      <li><i>Known limits</i>: plain HTTP on the LAN, so passwords/tokens are not encrypted on the Wi-Fi; tokens never expire, no password reset; one server and one database file (no backup/replication); each phone caches at most 1500 messages per chat.</li>
+    </ul></li>
+  <li><b>(2) Group chat</b>
+    <ul>
+      <li><i>What</i>: everyone is in <i>General</i>; users create groups, add members or leave; all members receive every group message, offline members get the missed ones when they reconnect.</li>
+      <li><i>How (main decision)</i>: <b>one stored copy per message</b> + a <code>members</code> table; on send the server pushes it to every live session of every member, and offline members catch up with the same <code>since</code> sync. Group (<code>g:…</code>) and 1-to-1 (<code>dm:a|b</code>) chats have different ids, so group messages never appear in 1-to-1 chats (<code>server/chat.js</code>).</li>
+      <li><i>Known limits</i>: no admin roles (any member can add people, nobody can be removed); General cannot be left; send cost grows with group size (one write per member); a new member gets only the last 200 older messages; max 256 members.</li>
+    </ul></li>
+  <li><b>Extras</b>: delivery ticks ✓✓, online presence, live protocol switching, server metrics dashboard (<code>/dashboard</code>: active connections, msgs/s, KB/s, delivery RTT, CPU), phone RTT diagnostics.</li>
+</ul>
+
+<h2>6. Performance evaluation (3 metrics)</h2>
+<ul>
+  <li class="small-note">Metrics 1 and 3: <code>npm run bench</code> on <span class="todo">laptop model</span>, server + headless clients on the same laptop, so sender and receiver share one clock (exact one-way latency). "Wire bytes" = bytes on the TCP sockets incl. WebSocket framing / HTTP headers.</li>
+</ul>
+<b>Metric 1 – Latency &amp; protocol comparison.</b> Setup: 1 sender → 1 receiver (DM), 500 messages of 50 characters at 50 msg/s, per protocol.
+<table>
+  <tr><th>Protocol</th><th class="n">Delivered</th><th class="n">Latency avg</th><th class="n">p95</th><th class="n">p99</th><th class="n">Wire B sent</th><th class="n">Wire B received</th><th class="n">Wire B per ACK</th></tr>
+  <tr><td>A: WS-JSON</td><td class="n">500/500</td><td class="n">0.80 ms</td><td class="n">1.17</td><td class="n">2.93</td><td class="n">161</td><td class="n">202</td><td class="n">28</td></tr>
+  <tr><td>B: WS-LCP</td><td class="n">500/500</td><td class="n">0.76 ms</td><td class="n">1.18</td><td class="n">2.11</td><td class="n">144</td><td class="n">180</td><td class="n">27</td></tr>
+  <tr><td>C: HTTP/SSE</td><td class="n">500/500</td><td class="n">1.06 ms</td><td class="n">1.49</td><td class="n">4.78</td><td class="n">374</td><td class="n">429</td><td class="n">243</td></tr>
+</table>
+<ul><li><i>Explanation</i>: A and B have the same latency (same transport); B is ~11 % smaller because the text is not quoted/escaped. C is slower and 2–9× bigger because every uplink message is a full HTTP request with headers.</li></ul>
+<div class="two">
+<div>
+<b>Metric 2 – Network conditions.</b> Setup: one phone, laptop next to the hotspot; phone at <span class="todo">~1 m</span> vs <span class="todo">~15 m, 1 wall</span>; 30 pings per protocol, 0 B payload; RTT on the phone's clock.
+<table>
+  <tr><th>Protocol</th><th>Near avg / p95</th><th>Far avg / p95</th></tr>
+  <tr><td>A: WS-JSON</td><td class="todo">… / … ms</td><td class="todo">… / … ms</td></tr>
+  <tr><td>B: WS-LCP</td><td class="todo">… / … ms</td><td class="todo">… / … ms</td></tr>
+  <tr><td>C: HTTP/SSE</td><td class="todo">… / … ms</td><td class="todo">… / … ms</td></tr>
+</table>
+</div>
+<div>
+<b>Metric 3 – Scalability.</b> Setup: N clients in DM pairs, each sends 2 msg/s of 50 chars for 8 s.
+<table>
+  <tr><th>Clients</th><th>Protocol</th><th class="n">Delivered</th><th class="n">p95</th><th class="n">CPU</th></tr>
+  <tr><td>10</td><td>A: JSON</td><td class="n">160/160</td><td class="n">1.00 ms</td><td class="n">1.6 %</td></tr>
+  <tr><td>100</td><td>A: JSON</td><td class="n">1600/1600</td><td class="n">0.86 ms</td><td class="n">7.9 %</td></tr>
+  <tr><td>200</td><td>A: JSON</td><td class="n">3200/3200</td><td class="n">0.60 ms</td><td class="n">12.1 %</td></tr>
+  <tr><td>200</td><td>B: LCP</td><td class="n">3200/3200</td><td class="n">0.71 ms</td><td class="n">12.2 %</td></tr>
+  <tr><td>200</td><td>C: SSE</td><td class="n">3200/3200</td><td class="n">2.41 ms</td><td class="n">22.4 %</td></tr>
+</table>
+</div>
+</div>
+<ul>
+  <li><i>Explanation (2)</i>: <span class="todo">far from the hotspot the signal is weaker, so Wi-Fi drops to a lower bit-rate and retransmits frames; RTT and jitter rise while TCP still delivers everything.</span></li>
+  <li><i>Explanation (3)</i>: latency stays ~1 ms and nothing is lost up to 200 clients; CPU grows roughly linearly with traffic, and HTTP/SSE needs ~2× the CPU because each message is a separate HTTP request.</li>
+  <li><b>Reliability test</b>: receiver drops its connection every 100 ms while 1000 messages are sent (35 reconnects) → 0 lost, 0 duplicated on all protocols. 31 automated tests (<code>npm test</code>).</li>
+</ul>
+</body>
+</html>
