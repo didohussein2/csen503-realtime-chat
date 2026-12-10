@@ -125,42 +125,42 @@
 
 <h2>6. Performance evaluation (3 metrics)</h2>
 <ul>
-  <li class="small-note">Metrics 1 and 3: <code>npm run bench</code> on <span class="todo">laptop model</span>, server + headless clients on the same laptop, so sender and receiver share one clock (exact one-way latency). "Wire bytes" = bytes on the TCP sockets incl. WebSocket framing / HTTP headers.</li>
+  <li class="small-note">Metrics 1 and 3: <code>npm run bench</code> on a MacBook Air (Apple M1, 8 cores, Node 26), server + headless clients on the same laptop, so sender and receiver share one clock (exact one-way latency). "Wire bytes" = bytes on the TCP sockets incl. WebSocket framing / HTTP headers.</li>
 </ul>
 <b>Metric 1 – Latency &amp; protocol comparison.</b> Setup: 1 sender → 1 receiver (DM), 500 messages of 50 characters at 50 msg/s, per protocol.
 <table>
   <tr><th>Protocol</th><th class="n">Delivered</th><th class="n">Latency avg</th><th class="n">p95</th><th class="n">p99</th><th class="n">Wire B sent</th><th class="n">Wire B received</th><th class="n">Wire B per ACK</th></tr>
-  <tr><td>A: WS-JSON</td><td class="n">500/500</td><td class="n">0.80 ms</td><td class="n">1.17</td><td class="n">2.93</td><td class="n">161</td><td class="n">202</td><td class="n">28</td></tr>
-  <tr><td>B: WS-LCP</td><td class="n">500/500</td><td class="n">0.76 ms</td><td class="n">1.18</td><td class="n">2.11</td><td class="n">144</td><td class="n">180</td><td class="n">27</td></tr>
-  <tr><td>C: HTTP/SSE</td><td class="n">500/500</td><td class="n">1.06 ms</td><td class="n">1.49</td><td class="n">4.78</td><td class="n">374</td><td class="n">429</td><td class="n">243</td></tr>
+  <tr><td>A: WS-JSON</td><td class="n">500/500</td><td class="n">1.75 ms</td><td class="n">2.13</td><td class="n">3.37</td><td class="n">161</td><td class="n">202</td><td class="n">28</td></tr>
+  <tr><td>B: WS-LCP</td><td class="n">500/500</td><td class="n">1.64 ms</td><td class="n">1.98</td><td class="n">3.89</td><td class="n">144</td><td class="n">180</td><td class="n">27</td></tr>
+  <tr><td>C: HTTP/SSE</td><td class="n">500/500</td><td class="n">2.42 ms</td><td class="n">3.04</td><td class="n">3.33</td><td class="n">376</td><td class="n">431</td><td class="n">245</td></tr>
 </table>
-<ul><li><i>Explanation</i>: A and B have the same latency (same transport); B is ~11 % smaller because the text is not quoted/escaped. C is slower and 2–9× bigger because every uplink message is a full HTTP request with headers.</li></ul>
+<ul><li><i>Explanation</i>: A and B have almost the same latency (same transport, ~1.7 ms); B is ~11 % smaller because the text is not quoted/escaped. C is ~40 % slower and 2–9× bigger because every uplink message is a full HTTP request with headers.</li></ul>
 <div class="two">
 <div>
-<b>Metric 2 – Network conditions.</b> Setup: one phone, laptop next to the hotspot; phone at <span class="todo">~1 m</span> vs <span class="todo">~15 m, 1 wall</span>; 30 pings per protocol, 0 B payload; RTT on the phone's clock.
+<b>Metric 2 – Network conditions.</b> Setup: laptop joined the phone's own Wi-Fi hotspot; phone at ~1 m vs ~8 m with 1 wall; 30 pings per protocol, 0 B payload, run one protocol after the other; RTT in ms on the phone's clock. 0/30 lost in every run.
 <table>
-  <tr><th>Protocol</th><th>Near avg / p95</th><th>Far avg / p95</th></tr>
-  <tr><td>A: WS-JSON</td><td class="todo">… / … ms</td><td class="todo">… / … ms</td></tr>
-  <tr><td>B: WS-LCP</td><td class="todo">… / … ms</td><td class="todo">… / … ms</td></tr>
-  <tr><td>C: HTTP/SSE</td><td class="todo">… / … ms</td><td class="todo">… / … ms</td></tr>
+  <tr><th>avg / p95 / jitter</th><th>Near 1 m</th><th>Far 8 m</th></tr>
+  <tr><td>A: JSON</td><td style="white-space:nowrap">7.0 / 8 / 0.6</td><td style="white-space:nowrap">45.8 / 186 / 67.8</td></tr>
+  <tr><td>B: LCP</td><td style="white-space:nowrap">7.2 / 8 / 0.7</td><td style="white-space:nowrap">54.2 / 260 / 74.6</td></tr>
+  <tr><td>C: SSE</td><td style="white-space:nowrap">13.1 / 15 / 1.2</td><td style="white-space:nowrap">16.9 / 41 / 4.4</td></tr>
 </table>
 </div>
 <div>
 <b>Metric 3 – Scalability.</b> Setup: N clients in DM pairs, each sends 2 msg/s of 50 chars for 8 s.
 <table>
   <tr><th>Clients</th><th>Protocol</th><th class="n">Delivered</th><th class="n">p95</th><th class="n">CPU</th></tr>
-  <tr><td>10</td><td>A: JSON</td><td class="n">160/160</td><td class="n">1.00 ms</td><td class="n">1.6 %</td></tr>
-  <tr><td>100</td><td>A: JSON</td><td class="n">1600/1600</td><td class="n">0.86 ms</td><td class="n">7.9 %</td></tr>
-  <tr><td>200</td><td>A: JSON</td><td class="n">3200/3200</td><td class="n">0.60 ms</td><td class="n">12.1 %</td></tr>
-  <tr><td>200</td><td>B: LCP</td><td class="n">3200/3200</td><td class="n">0.71 ms</td><td class="n">12.2 %</td></tr>
-  <tr><td>200</td><td>C: SSE</td><td class="n">3200/3200</td><td class="n">2.41 ms</td><td class="n">22.4 %</td></tr>
+  <tr><td>10</td><td>A: JSON</td><td class="n">160/160</td><td class="n">1.73 ms</td><td class="n">3.8 %</td></tr>
+  <tr><td>100</td><td>A: JSON</td><td class="n">1600/1600</td><td class="n">1.72 ms</td><td class="n">20.3 %</td></tr>
+  <tr><td>200</td><td>A: JSON</td><td class="n">3200/3200</td><td class="n">1.97 ms</td><td class="n">27.8 %</td></tr>
+  <tr><td>200</td><td>B: LCP</td><td class="n">3200/3200</td><td class="n">1.54 ms</td><td class="n">28.0 %</td></tr>
+  <tr><td>200</td><td>C: SSE</td><td class="n">3200/3200</td><td class="n">2.07 ms</td><td class="n">29.2 %</td></tr>
 </table>
 </div>
 </div>
 <ul>
-  <li><i>Explanation (2)</i>: <span class="todo">far from the hotspot the signal is weaker, so Wi-Fi drops to a lower bit-rate and retransmits frames; RTT and jitter rise while TCP still delivers everything.</span></li>
-  <li><i>Explanation (3)</i>: latency stays ~1 ms and nothing is lost up to 200 clients; CPU grows roughly linearly with traffic, and HTTP/SSE needs ~2× the CPU because each message is a separate HTTP request.</li>
-  <li><b>Reliability test</b>: receiver drops its connection every 100 ms while 1000 messages are sent (35 reconnects) → 0 lost, 0 duplicated on all protocols. 31 automated tests (<code>npm test</code>).</li>
+  <li><i>Explanation (2)</i>: near the hotspot, WebSocket RTT is ~7 ms and HTTP/SSE ~13 ms (each ping is a separate HTTP POST). Far away, through a wall, the signal is weaker, so Wi-Fi switches to a lower bit-rate and retransmits lost frames: average RTT rises 6–8× on WebSocket, p95 reaches 186–260 ms and jitter ~70 ms, yet no ping is lost (802.11 and TCP retransmit). The far runs were done one after another while the radio signal kept changing, so the gap between protocols there (SSE looked better) is noise from the link, not the protocol; the clear effect is distance.</li>
+  <li><i>Explanation (3)</i>: latency stays ~2 ms and nothing is lost or duplicated up to 200 clients; CPU grows with traffic (3.8 % at 10 clients → ~28 % at 200), and HTTP/SSE needs the most CPU and has the highest p95 because each sent message is a separate HTTP request.</li>
+  <li><b>Reliability test</b>: receiver drops its connection every 100 ms while 1000 messages are sent (38–41 reconnects) → 0 lost, 0 duplicated on all protocols. 31 automated tests (<code>npm test</code>).</li>
 </ul>
 </body>
 </html>
