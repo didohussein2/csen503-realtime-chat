@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Server metrics · LAN Chat</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <style>
+      :root { --bg: #f4f6f8; --panel: #fff; --border: #e3e7ec; --text: #17212b; --muted: #6b7785; --a: #0f766e; --b: #c2410c; color-scheme: light dark; }
+      @media (prefers-color-scheme: dark) { :root { --bg: #0e1418; --panel: #161e24; --border: #26323b; --text: #e6edf3; --muted: #8b98a5; --a: #2dd4bf; --b: #fb923c; } }
+      body { margin: 0; font-family: -apple-system, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); }
+      header { padding: 16px 20px; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+      h1 { font-size: 20px; margin: 0; }
+      h2 { font-size: 15px; margin: 0 0 10px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+      main { padding: 16px; display: grid; gap: 16px; max-width: 1200px; margin: auto; }
+      .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+      .tile, .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
+      .tile .v { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+      .tile .k { font-size: 13px; color: var(--muted); }
+      table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+      th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+      th:first-child, td:first-child { text-align: left; }
+      .scroll { overflow-x: auto; }
+      #status { font-size: 13px; color: var(--muted); }
+      canvas { width: 100%; height: 160px; }
+      .legend { font-size: 13px; color: var(--muted); }
+      .legend span { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 4px 0 12px; }
+      ul.events { list-style: none; padding: 0; margin: 0; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; max-height: 260px; overflow-y: auto; }
+      ul.events li { padding: 3px 0; border-bottom: 1px solid var(--border); }
+      .two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+      @media (max-width: 800px) { .two { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>📈 Server metrics</h1>
+      <div id="status">connecting…</div>
+    </header>
+    <main>
+      <section class="tiles" id="tiles"></section>
+      <section class="card">
+        <h2>Throughput (last 60 s)</h2>
+        <div class="legend"><span style="background:var(--a)"></span>chat messages / s <span style="background:var(--b)"></span>KB/s (in + out)</div>
+        <canvas id="chart" width="1100" height="160"></canvas>
+      </section>
+      <section class="card scroll">
+        <h2>Per protocol</h2>
+        <table id="protos"></table>
+      </section>
+      <div class="two">
+        <section class="card scroll">
+          <h2>Live sessions</h2>
+          <table id="sessions"></table>
+        </section>
+        <section class="card">
+          <h2>Events</h2>
+          <ul class="events" id="events"></ul>
+        </section>
+      </div>
+    </main>
+    <script>
+      const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+      const kb = (b) => (b / 1024).toFixed(1);
+      const ms = (v) => (v === null || v === undefined ? '–' : `${v} ms`);
+      const history = [];
+
+      function fmtUptime(s) {
+        const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+        return h ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
+      }
+
+      function render(d) {
+        const tiles = [
+          ['Uptime', fmtUptime(d.uptimeSec)],
+          ['Active connections', d.activeConnections],
+          ['Users online', d.onlineUsers.length],
+          ['Registered users', d.registeredUsers],
+          ['Chat msgs / s', d.rates.chatMsgsPerSec],
+          ['Frames in / out per s', `${d.rates.framesInPerSec} / ${d.rates.framesOutPerSec}`],
+          ['Inbound', `${kb(d.rates.bytesInPerSec)} KB/s`],
+          ['Outbound', `${kb(d.rates.bytesOutPerSec)} KB/s`],
+          ['Stored messages', d.storedMessages],
+          ['Send processing (avg / p95)', `${d.processingMs.avg ?? '–'} / ${d.processingMs.p95 ?? '–'} ms`],
+          ['Errors', d.errors],
+          ['Memory', `${d.memoryMB} MB`],
+          ['Server CPU', `${d.cpuPercent}%`],
+        ];
+        document.getElementById('tiles').innerHTML = tiles.map(([k, v]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="k">${esc(k)}</div></div>`).join('');
+
+        const rows = Object.entries(d.protocols).map(([name, p]) => `<tr><td><b>${esc(name)}</b></td><td>${p.active}</td><td>${p.total}</td><td>${p.chatMessages}</td>
+          <td>${p.framesIn} / ${p.framesOut}</td><td>${kb(p.bytesIn)} / ${kb(p.bytesOut)}</td>
+          <td>${p.framesOut ? Math.round(p.bytesOut / p.framesOut) : '–'} B</td>
+          <td>${ms(p.deliveryRtt.avg)}</td><td>${ms(p.deliveryRtt.p95)}</td><td>${p.deliveryRtt.n}</td></tr>`);
+        document.getElementById('protos').innerHTML = `<tr><th>Protocol</th><th>Active</th><th>Total conns</th><th>Chat msgs</th><th>Frames in / out</th><th>KB in / out</th><th>Avg frame out</th><th>Delivery RTT avg</th><th>p95</th><th>samples</th></tr>${rows.join('') || '<tr><td colspan="10">no connections yet</td></tr>'}`;
+
+        document.getElementById('sessions').innerHTML = `<tr><th>User</th><th>Protocol</th><th>Address</th><th>Connected</th><th>Acked seq</th></tr>` +
+          d.sessions.map((s) => `<tr><td>${esc(s.user)}</td><td>${esc(s.proto)}</td><td>${esc(s.remote)}</td><td>${fmtUptime(Math.round((d.now - s.since) / 1000))}</td><td>${s.ackedSeq}</td></tr>`).join('');
+
+        document.getElementById('events').innerHTML = d.events.map((e) => `<li>${new Date(e.t).toLocaleTimeString()} ${esc(e.text)}</li>`).join('');
+
+        history.push({ m: d.rates.chatMsgsPerSec, b: (d.rates.bytesInPerSec + d.rates.bytesOutPerSec) / 1024 });
+        if (history.length > 60) history.shift();
+        drawChart();
+      }
+
+      function drawChart() {
+        const c = document.getElementById('chart');
+        const ctx = c.getContext('2d');
+        const css = getComputedStyle(document.documentElement);
+        ctx.clearRect(0, 0, c.width, c.height);
+        const line = (key, color, dash) => {
+          const max = Math.max(1, ...history.map((h) => h[key]));
+          ctx.setLineDash(dash || []);
+          ctx.strokeStyle = color; ctx.lineWidth = 2.5; ctx.beginPath();
+          history.forEach((h, i) => {
+            const x = (i / 59) * (c.width - 10) + 5;
+            const y = c.height - 8 - (h[key] / max) * (c.height - 24);
+            i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+          });
+          ctx.stroke();
+        };
+        line('b', css.getPropertyValue('--b').trim(), [6, 5]);
+        line('m', css.getPropertyValue('--a').trim());
+      }
+
+      function connect() {
+        const es = new EventSource('/api/metrics/stream');
+        es.onmessage = (e) => {
+          document.getElementById('status').textContent = `live · updated ${new Date().toLocaleTimeString()}`;
+          render(JSON.parse(e.data));
+        };
+        es.onerror = () => (document.getElementById('status').textContent = 'connection lost – retrying…');
+      }
+      connect();
+    </script>
+  </body>
+</html>
